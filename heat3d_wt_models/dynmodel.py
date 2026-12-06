@@ -21,7 +21,10 @@ prog/dagorInclude/shaders/dag_shaderMesh.h, dag_dynSceneRes.h, geomTree):
   and scale), the name map (int size + dump), per LOD the scene dump (rigids tab
   of 32-byte (mesh size, sphere, nodeId, uniqueRefId)) followed by each rigid's
   ShaderMesh dump (elems tab of 48-byte RElems: e, mat, vdata index, order, sv,
-  numv, si, numf, baseVertex).
+  numv, si, numf, baseVertex). With the materials in dynModelDesc.bin, `mat` is
+  the material's index in the model's `matR` list there (`matS` for skins).
+  Texture coordinates: vertex usage 3, usage index 0 (the textures) and 1 (the
+  camouflage's own layout on painted vehicles), 16-bit integers in 1/4096.
   Skins (skinned meshes) follow after all LODs; they are not read (crew,
   some track belts): see `skins` in the result.
 
@@ -158,6 +161,20 @@ except Exception:  # pragma: no cover
     _decode_fast = _decode_index_sequence
 
 
+class Elem(tuple):
+    """One shader element of a node: (node, verts, faces) as before, with `mat` (the material's index: rigid ones as
+    they are, skinned ones from SKIN_MAT on), `uv` and `uv1` (per vertex, (n, 2) float32, or None)."""
+
+    def __new__(cls, node, verts, faces, mat=-1, uv=None, uv1=None):
+        t = tuple.__new__(cls, (node, verts, faces))
+        t.mat, t.uv, t.uv1 = mat, uv, uv1
+        return t
+
+
+# A skinned mesh's material index is its index in the skinned materials (`matS`) plus this.
+SKIN_MAT = 1000
+
+
 @dataclass
 class VData:
     vert_num: int
@@ -193,7 +210,7 @@ class Model:
         return np.concatenate(vs), np.concatenate(fs)
 
 
-_DECL_SIZE = {0: 4, 1: 8, 2: 12, 3: 16, 4: 4, 5: 4, 6: 4, 7: 8, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4, 14: 4, 15: 4, 16: 8}
+_DECL_SIZE = {0: 4, 1: 8, 2: 12, 3: 16, 4: 4, 5: 4, 6: 4, 7: 8, 8: 4, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4, 14: 4, 15: 4, 16: 8}
 
 
 def _positions(vd: VData, bp_ofs, bp_mul) -> np.ndarray:
@@ -215,6 +232,30 @@ def _positions(vd: VData, bp_ofs, bp_mul) -> np.ndarray:
             raise ValueError(f"position type {typ} not read")
         off += _DECL_SIZE[typ]
     raise ValueError("no position in vertex declaration")
+
+
+def _texcoords(vd: VData, used: np.ndarray, index: int) -> np.ndarray | None:
+    """Texture coordinates `index` of the vertices `used` (glTF orientation: v = 0 at the image's top, as the game's
+    own), or None. Usage 3 is a texture coordinate; 16-bit integers are 1/4096 units."""
+    off = 0
+    for k in range(0, len(vd.decl), 3):
+        typ, usage, ui = (vd.decl[k] >> 16) & 31, vd.decl[k + 1], vd.decl[k + 2]
+        size = _DECL_SIZE.get(typ)
+        if size is None:
+            return None
+        if usage == 3 and ui == index:
+            raw = np.ascontiguousarray(vd.vb[used, off: off + size])
+            if typ == 6:
+                return (raw.view("<i2").reshape(-1, 2) / 4096.0).astype(np.float32)
+            if typ == 1:
+                return raw.view("<f4").reshape(-1, 2).astype(np.float32)
+            if typ == 15:
+                return raw.view("<f2").reshape(-1, 2).astype(np.float32)
+            if typ == 9:
+                return (raw.view("<i2").reshape(-1, 2) / 32767.0).astype(np.float32)
+            return None
+        off += size
+    return None
 
 
 def read_skeleton(blob: bytes, parents: dict | None = None) -> dict[str, np.ndarray]:
@@ -288,7 +329,7 @@ def _elem_tris(vds, vdi, si, numf, bv, c254, c255):
     if not hasattr(vd, "_pos"):
         vd._pos = _positions(vd, c254, c255)
     used, inv = np.unique(idx, return_inverse=True)
-    return vd._pos[used], inv.reshape(-1, 3)
+    return vd._pos[used], inv.reshape(-1, 3), _texcoords(vd, used, 0), _texcoords(vd, used, 1)
 
 
 def read_dynmodel(blob: bytes, name: str = "", skeleton: dict | None = None, skins: bool = True) -> Model:
@@ -331,14 +372,14 @@ def read_dynmodel(blob: bytes, name: str = "", skeleton: dict | None = None, ski
             for t in ((0,) if flag & 0x80000000 else (0, 16)):
                 eo, ec = struct.unpack_from("<II", m, t)
                 for k in range(ec):
-                    _e, _mat, vdi, _order, _sv, _numv, si, numf, bv = struct.unpack_from("<QQQ6i", m, eo + 48 * k)
+                    _e, mat, vdi, _order, _sv, _numv, si, numf, bv = struct.unpack_from("<QQQ6i", m, eo + 48 * k)
                     got = _elem_tris(vds, vdi, si, numf, bv, c254, c255)
                     if got is None:
                         continue
-                    P, f = got
+                    P, f, uv, uv1 = got
                     if w is not None:
                         P = P @ w[:3, :3].T + w[:3, 3]
-                    model.lods[li].append((nn, P.astype(np.float32), f))
+                    model.lods[li].append(Elem(nn, P.astype(np.float32), f, int(mat), uv, uv1))
     model.parts = model.lods[0] if model.lods else []
     model.skins = skin_counts[0] if skin_counts else 0
     if skins and sum(skin_counts):
@@ -378,12 +419,12 @@ def _read_skins(rest: bytes, q: int, model: Model, skin_counts, node, c254, c255
             off += sz
             eo, ec = struct.unpack_from("<II", m, 56)
             for k in range(ec):
-                _e, _mat, vdi, _order, _sv, _numv, si, numf, bv = struct.unpack_from("<QQQ6i", m, eo + 48 * k)
+                _e, mat, vdi, _order, _sv, _numv, si, numf, bv = struct.unpack_from("<QQQ6i", m, eo + 48 * k)
                 got = _elem_tris(vds, vdi, si, numf, bv, c254, c255)
                 if got is None:
                     continue
-                P, f = got
-                model.lods[li].append(("skin:" + node.get(sn, f"#{sn}"), P.astype(np.float32), f))
+                P, f, uv, uv1 = got
+                model.lods[li].append(Elem("skin:" + node.get(sn, f"#{sn}"), P.astype(np.float32), f, SKIN_MAT + int(mat), uv, uv1))
 
 
 def patch_root(res_root: Path) -> Path | None:

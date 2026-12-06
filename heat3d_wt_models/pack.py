@@ -75,6 +75,34 @@ def skip_rule(domain: str):
     return lambda n: bool(rx.search(n))
 
 
+class Piece(tuple):
+    """(verts, faces), unpacking as before, with the look of its surface: `uv` per vertex ((n, 2) float32, NaN where
+    a vertex has none; None: no texture coordinates at all) and `mat` per face (the model's material index, int32;
+    None: not known)."""
+
+    def __new__(cls, v, f, uv=None, mat=None):
+        t = tuple.__new__(cls, (v, f))
+        t.uv, t.mat = uv, mat
+        return t
+
+
+def _carry(src, v2: np.ndarray, f2: np.ndarray) -> Piece:
+    """A piece remade from `src` (simplified, or its corners snapped): each new vertex takes the texture coordinates
+    of the source vertex nearest it, each new face the material of the source face whose middle is nearest."""
+    uv, mat = getattr(src, "uv", None), getattr(src, "mat", None)
+    if (uv is None and mat is None) or not len(f2):
+        return Piece(v2, f2)
+    from scipy.spatial import cKDTree
+
+    sv, sf = np.asarray(src[0], np.float64), np.asarray(src[1])
+    uv2 = mat2 = None
+    if uv is not None:
+        uv2 = uv[cKDTree(sv).query(np.asarray(v2, np.float64))[1]]
+    if mat is not None:
+        mat2 = mat[cKDTree(sv[sf].mean(1)).query(np.asarray(v2, np.float64)[f2].mean(1))[1]]
+    return Piece(v2, f2, uv2, mat2)
+
+
 @dataclass
 class Lod:
     parts: dict  # part name -> (verts (n, 3) float32, faces (m, 3) int64), figure frame
@@ -162,17 +190,22 @@ def _kinematic_part(node: str, unit: Unit, parents: dict, domain: str, mounts: d
     return "gear" if _GEAR.search(node) else "hull"
 
 
-def _weld(v: np.ndarray, f: np.ndarray, step: float = 1e-3) -> tuple[np.ndarray, np.ndarray]:
+def _weld(v: np.ndarray, f: np.ndarray, step: float = 1e-3, uv=None, mat=None) -> Piece:
+    """Corners closer than `step` made one (with `uv`: only where their texture coordinates match too)."""
     if not len(f):
-        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int64)
+        return Piece(np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int64),
+                     None if uv is None else np.zeros((0, 2), np.float32), None if mat is None else np.zeros(0, np.int32))
     q = np.round(v / step).astype(np.int64)
+    if uv is not None:
+        q = np.concatenate([q, np.round(np.nan_to_num(uv, nan=-9.0) * 16384).astype(np.int64)], 1)
     _, first, inv = np.unique(q, axis=0, return_index=True, return_inverse=True)
     inv = inv.reshape(-1)
     f2 = inv[f]
     ok = (f2[:, 0] != f2[:, 1]) & (f2[:, 1] != f2[:, 2]) & (f2[:, 0] != f2[:, 2])
     f2 = f2[ok]
     used, inv2 = np.unique(f2, return_inverse=True)
-    return v[first][used].astype(np.float32), inv2.reshape(-1, 3)
+    return Piece(v[first][used].astype(np.float32), inv2.reshape(-1, 3),
+                 None if uv is None else uv[first][used].astype(np.float32), None if mat is None else mat[ok])
 
 
 def _untwin(v: np.ndarray, f: np.ndarray, centre: np.ndarray) -> tuple[np.ndarray, int]:
@@ -205,7 +238,8 @@ def _untwin(v: np.ndarray, f: np.ndarray, centre: np.ndarray) -> tuple[np.ndarra
     return f[keep], int((~keep).sum())
 
 
-def _lod_pieces(model: Model, li: int, unit: Unit, domain: str, skip, detached: set, mounts: dict) -> tuple[dict, int]:
+def _lod_pieces(model: Model, li: int, unit: Unit, domain: str, skip, detached: set, mounts: dict,
+                look=None) -> tuple[dict, int]:
     """Part -> its pieces (one a node: verts, faces), figure frame, welded, without double sides; and the twins dropped."""
     out: dict = {}
     twins = 0
@@ -220,9 +254,14 @@ def _lod_pieces(model: Model, li: int, unit: Unit, domain: str, skip, detached: 
              if len(f) and not node.startswith("skin:") and not skip(node) and node not in detached]
     rlo = np.array([v.min(0) for v in rigid]) if rigid else np.zeros((0, 3))
     rhi = np.array([v.max(0) for v in rigid]) if rigid else np.zeros((0, 3))
-    for node, v, f in model.lods[li]:
+    for e in model.lods[li]:
+        node, v, f = e
         if skip(node) or node in detached or not len(f):
             continue
+        mat = getattr(e, "mat", -1)
+        if look is not None and look.skip(mat):
+            continue  # a shader the game draws as nothing (helpers, effects, blur discs)
+        uv = getattr(e, "uv", None)
         if node.startswith("skin:") and len(rlo):
             fv = to_frame(v)
             lo, hi = fv.min(0), fv.max(0)
@@ -239,23 +278,33 @@ def _lod_pieces(model: Model, li: int, unit: Unit, domain: str, skip, detached: 
                 f = f[e <= 15]
         if domain == "sea":
             f = f[(v[f][:, :, 1] > -0.05).any(1)]  # what stands above the waterline
-        v2, f2 = _weld(v, f)
+        pc = _weld(v, f, uv=uv, mat=np.full(len(f), mat, np.int32))
+        v2, f2 = pc
         n = _untwin(v2, f2, centre)[1] if KEEP_TWINS else 0
         if not KEEP_TWINS:
             f2, n = _untwin(v2, f2, centre)
+            pc = Piece(v2, f2, pc.uv, None)
         twins += n
         if len(f2):
-            out.setdefault(part, []).append((v2, f2))
+            out.setdefault(part, []).append(pc)
     return out, twins
 
 
-def _merge(pieces: list) -> tuple[np.ndarray, np.ndarray]:
-    vs, fs, at = [], [], 0
-    for v, f in pieces:
+def _merge(pieces: list) -> Piece:
+    vs, fs, uvs, mats, at = [], [], [], [], 0
+    any_uv = any(getattr(p, "uv", None) is not None for p in pieces)
+    any_mat = any(getattr(p, "mat", None) is not None for p in pieces)
+    for p in pieces:
+        v, f = p
         vs.append(v)
         fs.append(f + at)
         at += len(v)
-    return np.concatenate(vs).astype(np.float32), np.concatenate(fs).astype(np.int64)
+        uv, mat = getattr(p, "uv", None), getattr(p, "mat", None)
+        uvs.append(uv if uv is not None else np.full((len(v), 2), np.nan, np.float32))
+        mats.append(mat if mat is not None else np.full(len(f), -1, np.int32))
+    return Piece(np.concatenate(vs).astype(np.float32), np.concatenate(fs).astype(np.int64),
+                 np.concatenate(uvs).astype(np.float32) if any_uv else None,
+                 np.concatenate(mats).astype(np.int32) if any_mat else None)
 
 
 def _detached(model: Model, skip) -> set:
@@ -319,12 +368,13 @@ def _simplify(parts: dict, budget: int, size: float) -> dict:
     for name, ps in parts.items():
         r = keep.get(name, rest_ratio)
         out_ps = []
-        for v, f in ps:
+        for pc in ps:
+            v, f = pc
             if r < 0.25 and float(np.linalg.norm(v.max(0) - v.min(0))) < 0.015 * size:
                 continue
             v2, f2 = _decimate(v, f, max(4, int(round(len(f) * r))))
             if len(f2):
-                out_ps.append((v2, f2))
+                out_ps.append(pc if v2 is v and f2 is f else _carry(pc, v2, f2))
         if out_ps:
             out[name] = out_ps
     return out
@@ -427,7 +477,9 @@ def dm_part(name: str, unit: Unit, domain: str, pivots: dict, joints: dict, moun
 def _chunks(pieces: list, cap: int) -> list:
     """Pieces (verts, faces) in groups of at most `cap` vertices each; a piece over it is cut by its faces."""
     out, cur, n = [], [], 0
-    for v, f in pieces:
+    for pc in pieces:
+        v, f = pc
+        uv, mat = getattr(pc, "uv", None), getattr(pc, "mat", None)
         if len(v) > cap:
             k = 0
             while k < len(f):
@@ -437,13 +489,14 @@ def _chunks(pieces: list, cap: int) -> list:
                 while len(used) > cap and j - k > 1:
                     j = k + max(1, int((j - k) * 0.85))
                     used = np.unique(f[k:j])
-                out.append([(v[used], np.searchsorted(used, f[k:j]).astype(np.int64).reshape(-1, 3))])
+                out.append([Piece(v[used], np.searchsorted(used, f[k:j]).astype(np.int64).reshape(-1, 3),
+                                  None if uv is None else uv[used], None if mat is None else mat[k:j])])
                 k = j
             continue
         if n + len(v) > cap and cur:
             out.append(cur)
             cur, n = [], 0
-        cur.append((v, f))
+        cur.append(pc)
         n += len(v)
     if cur:
         out.append(cur)
@@ -480,18 +533,22 @@ def _fit_parts(pieces: dict, size: float) -> tuple[dict, bool]:
             if name not in nxt or sum(len(v) for v, _ in nxt[name]) >= nv:
                 break  # pieces that do not simplify further
             cur = nxt
-        v, f = _merge(cur[name])
+        whole = _merge(cur[name])
+        v, f = whole
         step = float(np.linalg.norm(v.max(0) - v.min(0))) / 4096 if len(v) else 1.0
+        snapped = False
         while len(v) > VERT_CAP:
             # Last resort: corners snapped to a grid, finer first (always fewer vertices).
             v, f = _weld(v, f, step)
             step *= 2
-            cut = True
-        parts[name] = (v, f)
+            cut = snapped = True
+        parts[name] = _carry(whole, v, f) if snapped else whole
     return parts, cut
 
 
-def build(model: Model, unit: Unit, dm_nodes: list | None, dm_parents: dict | None = None) -> Built:
+def build(model: Model, unit: Unit, dm_nodes: list | None, dm_parents: dict | None = None, look=None) -> Built:
+    """`look` (materials.UnitLook, optional): drops what the game draws as nothing and keeps each face's material and
+    texture coordinates for the writer."""
     domain = unit.domain
     skip = skip_rule(domain)
     detached = _detached(model, skip)
@@ -500,7 +557,7 @@ def build(model: Model, unit: Unit, dm_nodes: list | None, dm_parents: dict | No
     per_lod = []
     twins = 0
     for li in range(len(model.lods)):
-        p, n = _lod_pieces(model, li, unit, domain, skip, detached, mounts)
+        p, n = _lod_pieces(model, li, unit, domain, skip, detached, mounts, look)
         if p:
             if not per_lod:
                 twins = n
@@ -547,6 +604,7 @@ def build(model: Model, unit: Unit, dm_nodes: list | None, dm_parents: dict | No
                 lod.parts["gun"] = whole
         lods.append(lod)
     b = Built(lods, twins=twins, floating=floating)
+    b.look = look
     full = lods[0].parts
     allv = np.concatenate([v for v, _ in full.values()])
     b.box = (allv.min(0).tolist(), allv.max(0).tolist())

@@ -19,7 +19,8 @@ Anything missing is named and the run stops. Units already built for the same ga
 run after a game update redoes only what changed; `--force` redoes everything.
 
 Options: `--rank <3dheat-index.jsonl.gz> [--all]` (most-played units first, from a converted-replay index),
-`--units a,b`, `--domains ground,air,sea`, `--limit N`, `--jobs N` (models built at once).
+`--units a,b`, `--domains ground,air,sea`, `--limit N`, `--jobs N` (models built at once), `--no-textures`.
+The first textured build indexes the install's texture packs (about 90 s) into `<pack>/.cache/`.
 
 ## What it writes
 
@@ -35,8 +36,16 @@ Options: `--rank <3dheat-index.jsonl.gz> [--all]` (most-played units first, from
   `turret` (yaw), `gun` (pitch, on the turret); a ship's `turret.N` / `gun.N` (each turned weapon, `rest` its built
   yaw); an aircraft's `rotor.N` (`pivot`, `axis`, `diameter`); and `dm` with every damage-model part, in the model's
   frame, and its armour in `extras` (`part`: the model part it moves with, from `<model>_dm_skeleton`; `mm`, `class`,
-  `group`, `through`, `hp`; aircraft: the thickness their group's name gives, armor8_5 = 8.5 mm). Positions only (the
-  viewer makes its own normals); materials and textures are not written yet.
+  `group`, `through`, `hp`; aircraft: the thickness their group's name gives, armor8_5 = 8.5 mm). Positions (the viewer makes its own normals) and,
+  since 0.4.0, the unit's look: one primitive per material with TEXCOORD_0 and COLOR_0 (the material's colour,
+  sRGB-encoded bytes, on every primitive and level of detail), the materials (base colour image, alpha-tested parts
+  as MASK, glass as BLEND, two-sided where the game draws both sides, `extras.kind` paint/glass/track/decal/light)
+  and the images (JPEG, PNG where alpha cuts; at most 1024 px and about 3 MB a unit, shared by the three levels).
+  The images are baked from the game's own textures (`dynModelDesc.bin` names each material's shader and textures;
+  the packs in content and content.hq hold them): the colour map, with a painted vehicle's or ship's camouflage laid
+  on its painted area through the camouflage's own texture coordinates (the default skin). Normal, specular and
+  detail maps are not written; helper and effect shaders (blur discs, damage overlays, water cut) are left out.
+  `--no-textures` builds geometry only, as before.
 - `hit-parts.json`: the part names War Thunder replays number hits by (`hitparts.py`). Figure frame: x forward, y up, z right, metres,
   about the unit's own origin.
 - `model-pack.json`: unit id -> file, kind, domain, type, size, parts, triangles per LOD, damage-model part

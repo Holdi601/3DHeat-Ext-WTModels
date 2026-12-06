@@ -186,14 +186,22 @@ def cmd_build(args) -> int:
     jobs = max(1, int(getattr(args, "jobs", 1) or 1))
     todo = list(groups.items())
     n = 0
+    textures = not getattr(args, "no_textures", False)
+    if textures and todo:
+        from .materials import TextureIndex
+
+        print("indexing the texture packs (once per game build) ...", flush=True)
+        TextureIndex(game, _tex_cache(out), gb)
+    _W["textures"] = textures
     if jobs == 1:
-        _worker_init(str(game), gb, index["source"], str(out))
+        _worker_init(str(game), gb, index["source"], str(out), textures)
         results = (( k, us, *_build_key(k, us)) for k, us in todo for _ in [gate() if gate else None])
     else:
         from concurrent.futures import ProcessPoolExecutor, FIRST_COMPLETED, wait
 
         def run_pool():
-            with ProcessPoolExecutor(jobs, initializer=_worker_init, initargs=(str(game), gb, index["source"], str(out))) as ex:
+            with ProcessPoolExecutor(jobs, initializer=_worker_init,
+                                     initargs=(str(game), gb, index["source"], str(out), textures)) as ex:
                 pending = {}
                 it = iter(todo)
                 while True:
@@ -250,12 +258,20 @@ def cmd_build(args) -> int:
 _W: dict = {}
 
 
-def _worker_init(game: str, gb: str, source: str, out: str) -> None:
+def _tex_cache(out: Path) -> Path:
+    return Path(out) / ".cache" / "texture-index.json.gz"
+
+
+def _worker_init(game: str, gb: str, source: str, out: str, textures: bool = True) -> None:
     from .dynmodel import Packs
     from .units import UnitTable
 
     g = Path(game)
-    _W.update(packs=Packs(g / "content" / "base" / "res"), gb=gb, source=source, out=Path(out))
+    _W.update(packs=Packs(g / "content" / "base" / "res"), gb=gb, source=source, out=Path(out), look=None)
+    if textures:
+        from .materials import TextureIndex, load_desc
+
+        _W["look"] = (load_desc(g / "content" / "base" / "res"), TextureIndex(g, _tex_cache(Path(out)), gb))
     if "table" not in _W:
         _W["table"] = None
 
@@ -277,7 +293,15 @@ def _build_key(key: str, us: list) -> tuple:
                 dm = read_named(cb)
             except Exception as e:  # noqa: BLE001
                 print(f"  {u.id}: damage model not read ({e})", flush=True)
-        b = build(model, u, dm, packs.dm_parents(u.model))
+        look = None
+        if _W.get("look"):
+            from .materials import bake_unit
+
+            desc, tex = _W["look"]
+            look = bake_unit(model, desc.get(u.model), tex)
+            if look.failed:
+                print(f"  {u.id}: {len(set(look.failed))} texture(s) not read: {', '.join(sorted(set(look.failed))[:4])}", flush=True)
+        b = build(model, u, dm, packs.dm_parents(u.model), look)
         fname = f"{u.id}.glb"
         lo, hi = b.box
         meta = {
@@ -289,6 +313,9 @@ def _build_key(key: str, us: list) -> tuple:
             "dm": len(b.dm), "armoured": sum(1 for d in b.dm if "mm" in d[3]),
             "notes": b.notes,
         }
+        if look is not None:
+            meta["materials"] = len(look.baked)
+            meta["images"] = len(look.images)
         if b.joints:
             meta["joints"] = b.joints
         if b.floating:
@@ -303,7 +330,8 @@ def _build_key(key: str, us: list) -> tuple:
         if u.pitch_limits:
             meta["pitchLimits"] = u.pitch_limits
         size = write_unit_glb(out / fname, b, meta, {"source": _W["source"], "version": 1, "game": "warthunder",
-                                                     "gameBuild": _W["gb"], "unit": u.id, "scale": 1})
+                                                     "gameBuild": _W["gb"], "unit": u.id, "scale": 1,
+                                                     "materials": 1 if look is not None else 0})
         meta["_bytes"] = size
         return meta, fname, None
     except Exception as e:  # noqa: BLE001
@@ -553,6 +581,8 @@ def main(argv=None) -> int:
             s.add_argument("--force", action="store_true", help="rebuild units already in the pack")
             s.add_argument("--verbose", "-v", action="store_true")
             s.add_argument("--jobs", "-j", type=int, default=1, help="units built at once (processes)")
+            s.add_argument("--no-textures", action="store_true",
+                           help="geometry only: no materials, colours or images (smaller, as before 0.4.0)")
     args = ap.parse_args(argv)
     if args.cmd == "check":
         return cmd_check(args)

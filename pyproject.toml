@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heat3d-wt-models"
-version = "0.1.2"
+version = "0.4.0"
 description = "Local War Thunder model pack for the 3DHeat viewer, read from the user's own install"
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "zstandard>=0.22", "fast-simplification>=0.1"]
+dependencies = ["numpy>=1.24", "zstandard>=0.22", "fast-simplification>=0.1", "pillow>=10", "scipy>=1.10"]
 
 [project.optional-dependencies]
 fast = ["numba"]
