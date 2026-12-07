@@ -19,6 +19,11 @@ Materials: baseColorTexture (one baked base-colour image per colour map, JPEG, P
 factor [1, 1, 1, a] with a texture and the colour (linear) without; alphaMode MASK + alphaCutoff for alpha-tested
 parts, BLEND for glass; doubleSided where the game draws both sides; extras {kind, shader}. Images are shared by
 every level of detail.
+
+0.5.0: the finest level's materials add normalTexture and metallicRoughnessTexture (+ occlusionTexture where the game
+has ambient occlusion), the coarser levels the map's average as roughness/metallic factors; the unit's skins as
+KHR_materials_variants (root `variants`: `default` first, then the skins; per primitive `mappings` for the materials a
+skin changes).
 """
 
 from __future__ import annotations
@@ -109,40 +114,73 @@ class _Looks:
         self._mat: dict = {}
         self._tex: dict = {}
         self.encoded = None
+        self.enc_n: list = []
+        self.enc_mr: list = []
         if look is not None and look.images:
-            from .materials import encode_images
+            from .materials import BUDGET, NORMAL_BUDGET, encode_images
 
             alpha = [False] * len(look.images)
             for mi, k in look.image_of.items():
                 m = look.mats.get(mi)
                 if m is not None and m.alpha != "OPAQUE":
                     alpha[k] = True
-            self.encoded = encode_images(look.images, alpha)
+            for v in look.variants:
+                for mi, k in v.image_of.items():
+                    m = look.mats.get(mi)
+                    if m is not None and m.alpha != "OPAQUE":
+                        alpha[k] = True
+            # The default look's images and each variant's take their own budget.
+            self.encoded = [None] * len(look.images)
+            groups = sorted(set(look.group)) if look.group else [0]
+            for g in groups:
+                ks = [k for k in range(len(look.images)) if (look.group[k] if look.group else 0) == g]
+                for k, e in zip(ks, encode_images([look.images[k] for k in ks], [alpha[k] for k in ks], BUDGET)):
+                    self.encoded[k] = e
+            if look.normals or look.mrs:
+                both = encode_images(list(look.normals) + list(look.mrs), [False] * (len(look.normals) + len(look.mrs)),
+                                     NORMAL_BUDGET, 90)
+                self.enc_n, self.enc_mr = both[: len(look.normals)], both[len(look.normals):]
 
-    def texture(self, k: int) -> int:
-        if k not in self._tex:
-            data, mime = self.encoded[k]
+    def texture(self, k: int, kind: str = "base") -> int:
+        if (kind, k) not in self._tex:
+            data, mime = (self.encoded if kind == "base" else self.enc_n if kind == "normal" else self.enc_mr)[k]
             view = self.b.add(data, None)
             self.images.append({"bufferView": view, "mimeType": mime})
             self.textures.append({"source": len(self.images) - 1, "sampler": 0})
-            self._tex[k] = len(self.textures) - 1
-        return self._tex[k]
+            self._tex[(kind, k)] = len(self.textures) - 1
+        return self._tex[(kind, k)]
 
-    def material(self, mi: int, textured: bool) -> int:
-        key = (mi, textured)
+    def material(self, mi: int, textured: bool, fine: bool = True, variant: int = -1) -> int:
+        """`fine`: the finest level (normal and metallic-roughness maps); `variant`: index in look.variants."""
+        look = self.look
+        fine = bool(fine and textured and look is not None and (mi in look.normal_of or mi in look.mr_of))
+        key = (mi, textured, fine, variant)
         if key in self._mat:
             return self._mat[key]
-        m = self.look.mats.get(mi) if self.look is not None else None
-        baked = self.look.baked.get(mi) if self.look is not None else None
+        m = look.mats.get(mi) if look is not None else None
+        v = look.variants[variant] if look is not None and variant >= 0 else None
+        baked = (v.baked if v is not None else look.baked).get(mi) if look is not None else None
         colour = baked.colour if baked is not None else (0.5, 0.5, 0.5)
         a = baked.alpha if baked is not None else 1.0
-        pbr: dict = {"metallicFactor": 0.0, "roughnessFactor": 1.0}
+        rough, metal = look.factors.get(mi, (1.0, 0.0)) if look is not None else (1.0, 0.0)
+        pbr: dict = {"metallicFactor": metal, "roughnessFactor": rough}
         if textured:
             pbr["baseColorFactor"] = [1.0, 1.0, 1.0, a]
-            pbr["baseColorTexture"] = {"index": self.texture(self.look.image_of[mi])}
+            k = (v.image_of if v is not None else look.image_of)[mi]
+            pbr["baseColorTexture"] = {"index": self.texture(k)}
         else:
             pbr["baseColorFactor"] = [round(_lin(c), 5) for c in colour] + [a]
-        out: dict = {"name": f"{m.shader if m else 'unknown'}#{mi}", "pbrMetallicRoughness": pbr}
+        out: dict = {"name": f"{m.shader if m else 'unknown'}#{mi}" + (f"@{v.skin.name}" if v is not None else ""),
+                     "pbrMetallicRoughness": pbr}
+        if fine:
+            if mi in look.mr_of:
+                k = look.mr_of[mi]
+                pbr["metallicRoughnessTexture"] = {"index": self.texture(k, "mr")}
+                pbr["metallicFactor"] = pbr["roughnessFactor"] = 1.0
+                if k in look.mr_ao:
+                    out["occlusionTexture"] = {"index": self.texture(k, "mr")}
+            if mi in look.normal_of:
+                out["normalTexture"] = {"index": self.texture(look.normal_of[mi], "normal"), "texCoord": 0, "scale": 1}
         if m is not None:
             if m.alpha == "BLEND":
                 out["alphaMode"] = "BLEND"
@@ -163,21 +201,35 @@ class _Looks:
         baked = self.look.baked.get(mi) if self.look is not None else None
         return _srgb8(baked.colour if baked is not None else (0.5, 0.5, 0.5))
 
-    def mesh(self, piece) -> dict:
+    def mesh(self, piece, fine: bool = True) -> dict:
         v, f = piece
         mats, uv = getattr(piece, "mat", None), getattr(piece, "uv", None)
         if self.look is None or mats is None:
             return self.b.mesh(v, f)
         prims = []
         for mi in np.unique(mats):
+            mi = int(mi)
             sel = f[mats == mi]
             used, inv = np.unique(sel, return_inverse=True)
             fv = inv.reshape(-1, 3)
             puv = uv[used] if uv is not None else None
-            textured = (int(mi) in self.look.image_of and puv is not None and bool(np.isfinite(puv).all()))
-            prims.append(self.b.prim(v[used], fv, puv if textured else None, self.colour(int(mi)),
-                                     self.material(int(mi), textured)))
+            textured = (mi in self.look.image_of and puv is not None and bool(np.isfinite(puv).all()))
+            p = self.b.prim(v[used], fv, puv if textured else None, self.colour(mi), self.material(mi, textured, fine))
+            if textured:
+                maps = [{"material": self.material(mi, True, fine, i), "variants": [i + 1]}
+                        for i, var in enumerate(self.look.variants) if mi in var.image_of]
+                if maps:
+                    p["extensions"] = {"KHR_materials_variants": {"mappings": maps}}
+            prims.append(p)
         return {"primitives": prims}
+
+    def variants(self) -> list[dict]:
+        """The root's KHR_materials_variants list: the default first (index 0), then the unit's skins."""
+        if self.look is None or not self.look.variants:
+            return []
+        d = self.look.default_skin
+        first = {"name": "default", "extras": d.extras(True) if d is not None else {"default": True, "source": "default"}}
+        return [first] + [{"name": v.skin.name, "extras": v.skin.extras(False)} for v in self.look.variants]
 
 
 def write_unit_glb(path: Path, built, meta: dict, asset_extras: dict) -> int:
@@ -186,10 +238,10 @@ def write_unit_glb(path: Path, built, meta: dict, asset_extras: dict) -> int:
     meshes: list[dict] = []
     nodes: list[dict] = [{"name": "unit", "children": [], "extras": meta}]
 
-    def add_node(name: str, parent: int, v=None, f=None, extras=None) -> int:
+    def add_node(name: str, parent: int, v=None, f=None, extras=None, fine: bool = True) -> int:
         n: dict = {"name": name}
         if v is not None and (f is True or len(f)):
-            meshes.append(looks.mesh(v) if f is True else b.mesh(v, f))
+            meshes.append(looks.mesh(v, fine) if f is True else b.mesh(v, f))
             n["mesh"] = len(meshes) - 1
         if extras:
             n["extras"] = extras
@@ -209,7 +261,7 @@ def write_unit_glb(path: Path, built, meta: dict, asset_extras: dict) -> int:
         for part in sorted(lod.parts, key=rank):
             piece = lod.parts[part]
             if len(piece[1]):
-                add_node(part, li, piece, True, built.joints.get(part))
+                add_node(part, li, piece, True, built.joints.get(part), fine=k == 0)
             else:
                 add_node(part, li, None, None, built.joints.get(part))
     if built.dm:
@@ -228,6 +280,10 @@ def write_unit_glb(path: Path, built, meta: dict, asset_extras: dict) -> int:
     }
     if looks.materials:
         gltf["materials"] = looks.materials
+    variants = looks.variants()
+    if variants:
+        gltf["extensionsUsed"] = ["KHR_materials_variants"]
+        gltf["extensions"] = {"KHR_materials_variants": {"variants": variants}}
     if looks.images:
         gltf["images"] = looks.images
         gltf["textures"] = looks.textures

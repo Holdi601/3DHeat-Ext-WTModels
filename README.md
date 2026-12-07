@@ -43,9 +43,29 @@ The first textured build indexes the install's texture packs (about 90 s) into `
   and the images (JPEG, PNG where alpha cuts; at most 1024 px and about 3 MB a unit, shared by the three levels).
   The images are baked from the game's own textures (`dynModelDesc.bin` names each material's shader and textures;
   the packs in content and content.hq hold them): the colour map, with a painted vehicle's or ship's camouflage laid
-  on its painted area through the camouflage's own texture coordinates (the default skin). Normal, specular and
-  detail maps are not written; helper and effect shaders (blur discs, damage overlays, water cut) are left out.
-  `--no-textures` builds geometry only, as before.
+  on its painted area through the camouflage's own texture coordinates, blended as the game's shader does it (since
+  0.5.0: in linear colour, the paint's colour where the colour map's alpha says painted, a little darker where the
+  paint thins; before, an approximation). Helper and effect shaders (blur discs, damage overlays, water cut) are
+  left out; detail maps are not used. `--no-textures` builds geometry only, as before.
+- Since 0.5.0 (index and file `materials: 2`): the finest level's materials carry the game's normal map
+  (`normalTexture`, glTF convention: the game's DirectX green flipped, z rebuilt from its two channels) and a
+  `metallicRoughnessTexture` (R the game's ambient occlusion, also `occlusionTexture`, else 255; G roughness =
+  1 - the game's smoothness; B metalness; on paint the paint's smoothness and no metal, as the game's shader), at
+  most 512 px and about 2 MB a unit; the coarser levels carry the map's average as `roughnessFactor` /
+  `metallicFactor` only.
+- Skins (0.5.0): the unit's own default look (`default_skin` in its unit file: a variant's colours or markings on a
+  shared model; units that share a model but not a look get their own file) and up to three of its free skins the
+  game picks by the map's climate, as `KHR_materials_variants` (a reader without the extension draws the default):
+  variant 0 `default` (`extras.default: true`), then one skin per climate (winter, desert, forest, urban) with
+  `extras` {`label` (the game's English name), `env` (`envs` when it has several), `source: "location"`}. Only skins
+  that come with the unit or are earned in play (not bought with gold, not event skins) and whose camouflage the game
+  tags with a climate in `config/skinsLocations.blk` (the game never picks an untagged skin by location); aircraft
+  liveries are mostly not in the install (downloaded skins), so aircraft and ships usually have the default only.
+  The index entry repeats them as `variants: [{name, label, env, default?, source}]`.
+- `levelEnv` in `model-pack.json`: level name -> the climates its vehicles wear (`technicsSkins.groundSkin` of
+  `levels/<level>.blk`, in the game's order, e.g. `["winter", "default"]`). The game's choice: the skin whose
+  climates share most with that list; a list with no skin climate (`sand`, `snow`, `jungle`, `default` alone)
+  keeps the default.
 - `hit-parts.json`: the part names War Thunder replays number hits by (`hitparts.py`). Figure frame: x forward, y up, z right, metres,
   about the unit's own origin.
 - `model-pack.json`: unit id -> file, kind, domain, type, size, parts, triangles per LOD, damage-model part

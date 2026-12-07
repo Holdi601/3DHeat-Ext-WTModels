@@ -32,6 +32,9 @@ from . import __version__
 
 DOMAIN_ORDER = {"ground": 0, "air": 1, "sea": 2}
 FORMAT = "3dheat-model-pack"
+# What the units' looks hold: 1 base colours (0.4.0); 2 with normal and metallic-roughness maps and skins as
+# KHR_materials_variants (0.5.0).
+MATERIALS = 2
 
 
 def _out_dir(given: str | None) -> Path | None:
@@ -117,7 +120,8 @@ def cmd_build(args) -> int:
     packs = Packs(game / "content" / "base" / "res")
     gb = _game_build(game)
     index_path = out / "model-pack.json"
-    index = {"format": FORMAT, "version": 1, "game": "warthunder", "gameBuild": gb, "source": f"heat3d-wt-models {__version__}", "units": {}}
+    index = {"format": FORMAT, "version": 1, "game": "warthunder", "gameBuild": gb, "source": f"heat3d-wt-models {__version__}",
+             "materials": MATERIALS, "units": {}}
     if index_path.is_file():
         try:
             old = json.loads(index_path.read_text(encoding="utf-8"))
@@ -147,6 +151,16 @@ def cmd_build(args) -> int:
     if args.limit:
         plan = plan[: args.limit]
     print(f"{len(plan)} units to do ({time.time() - t0:.0f} s to here)", flush=True)
+    textures = not getattr(args, "no_textures", False)
+    book = tex = None
+    if textures and plan:
+        from .materials import TextureIndex
+        from .skins import SkinBook
+
+        print("indexing the texture packs (once per game build) ...", flush=True)
+        tex = TextureIndex(game, _tex_cache(out), gb)
+        book = SkinBook(game, table.v)
+        index["levelEnv"] = book.levels
     files: dict[str, str] = {}  # dedupe key -> file
     for e in index["units"].values():
         if e.get("key") and e.get("gameBuild") == gb and e.get("source") == index["source"]:
@@ -168,7 +182,14 @@ def cmd_build(args) -> int:
             no_model += 1
             print(f"  {u.id}: skipped, the game has no model '{u.model}' in its packs (content or patch)", flush=True)
             continue
-        key = hashlib.sha1(json.dumps([u.model, u.domain, u.yaw_bone, u.pitch_bone, u.armour, u.mounts], sort_keys=True).encode()).hexdigest()[:16]
+        u.skin_default, u.skins = None, []
+        if book is not None:
+            try:
+                u.skin_default, u.skins = book.unit(u.id, table.v.blk(u.blk_path), tex.has)
+            except Exception as e:  # noqa: BLE001  skins are a look; the model stands without them
+                print(f"  {u.id}: skins not read ({e})", flush=True)
+        looks = [u.skin_default.key() if u.skin_default else None, [k.key() for k in u.skins]]
+        key = hashlib.sha1(json.dumps([u.model, u.domain, u.yaw_bone, u.pitch_bone, u.armour, u.mounts, looks], sort_keys=True).encode()).hexdigest()[:16]
         groups.setdefault(key, []).append(u)
     total = len(groups)
     last_error = None
@@ -186,12 +207,6 @@ def cmd_build(args) -> int:
     jobs = max(1, int(getattr(args, "jobs", 1) or 1))
     todo = list(groups.items())
     n = 0
-    textures = not getattr(args, "no_textures", False)
-    if textures and todo:
-        from .materials import TextureIndex
-
-        print("indexing the texture packs (once per game build) ...", flush=True)
-        TextureIndex(game, _tex_cache(out), gb)
     _W["textures"] = textures
     if jobs == 1:
         _worker_init(str(game), gb, index["source"], str(out), textures)
@@ -298,7 +313,8 @@ def _build_key(key: str, us: list) -> tuple:
             from .materials import bake_unit
 
             desc, tex = _W["look"]
-            look = bake_unit(model, desc.get(u.model), tex)
+            look = bake_unit(model, desc.get(u.model), tex, default_skin=getattr(u, "skin_default", None),
+                             skins=getattr(u, "skins", []))
             if look.failed:
                 print(f"  {u.id}: {len(set(look.failed))} texture(s) not read: {', '.join(sorted(set(look.failed))[:4])}", flush=True)
         b = build(model, u, dm, packs.dm_parents(u.model), look)
@@ -316,6 +332,12 @@ def _build_key(key: str, us: list) -> tuple:
         if look is not None:
             meta["materials"] = len(look.baked)
             meta["images"] = len(look.images)
+            if look.normals:
+                meta["normalMaps"] = len(look.normals)
+            if look.variants:
+                d = look.default_skin
+                meta["variants"] = [{"name": "default", **(d.extras(True) if d is not None else {"default": True, "source": "default"})}] + [
+                    {"name": v.skin.name, **v.skin.extras(False)} for v in look.variants]
         if b.joints:
             meta["joints"] = b.joints
         if b.floating:
@@ -331,7 +353,7 @@ def _build_key(key: str, us: list) -> tuple:
             meta["pitchLimits"] = u.pitch_limits
         size = write_unit_glb(out / fname, b, meta, {"source": _W["source"], "version": 1, "game": "warthunder",
                                                      "gameBuild": _W["gb"], "unit": u.id, "scale": 1,
-                                                     "materials": 1 if look is not None else 0})
+                                                     "materials": MATERIALS if look is not None else 0})
         meta["_bytes"] = size
         return meta, fname, None
     except Exception as e:  # noqa: BLE001

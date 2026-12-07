@@ -14,12 +14,19 @@ Where it comes from (the Dagor Engine's BSD-3-Clause source and the files themse
   makes when it loads it).
 - The shaders' slots: `t0` the colour map (`_c`, `_a`, `_d`) on every shader; on the painted vehicle shaders
   (`dynamic_masked_tank`, `dynamic_masked_ship`) `t1` is the camouflage, laid on with the second texture coordinates
-  where the colour map's alpha says the surface is painted. Alpha-tested shaders (`*_atest`, an `atest` parameter)
-  cut the colour map's alpha at `atest`/255; glass shaders are see-through with their `opacity`.
+  where the colour map's alpha says the surface is painted; `t2` the packed normal map (`_n`: R smoothness, G normal
+  y, B metalness, A normal x; DirectX, green down - checked on the files: the curl of the stored normals has the
+  DirectX sign on every sample); `t3` the ambient occlusion (`_ao`, grey). Alpha-tested shaders (`*_atest`, an
+  `atest` parameter) cut the colour map's alpha at `atest`/255; glass shaders are see-through with their `opacity`.
 
-What is baked: the colour map, with the camouflage laid onto its painted area (sampled through the second texture
-coordinates, so a pattern comes out where the game puts it; the colour map's own light and dark kept as detail).
-Normal, specular, AO and detail maps are left out. Effects, blur discs and helper shaders are not drawn at all.
+What is baked: the colour map with the camouflage laid onto its painted area as the game's shader does it (the
+Dagor Engine's ray-tracing surface code, rt_surface_params.dshl, BSD-3-Clause, spells the camouflage blend out:
+in linear colour lerp(colour map, camo * lerp(0.5, 1, saturate(alpha + 0.25)^4), alpha); a skin's `camo_skin_tex`
+picture over the camouflage where its alpha says). The normal map as a glTF one (green flipped, z rebuilt) and a
+metallic-roughness map (R occlusion, G 1 - smoothness, B metalness; the paint's own smoothness and no metal where
+painted), both at most 512 px, finest level only. Skins (skins.py) as material variants: the materials a skin
+changes baked again with its textures. Detail maps are left out. Effects, blur discs and helper shaders are not
+drawn at all.
 """
 
 from __future__ import annotations
@@ -58,6 +65,9 @@ GLASS_OPACITY = 0.35
 # Longest side of a unit's images, and the encoded bytes all of a unit's images may take.
 MAX_SIDE = 1024
 BUDGET = 3_000_000
+# The normal and metallic-roughness maps of a unit (finest level, at most NORMAL_SIDE px) may take this many bytes.
+NORMAL_BUDGET = 2_000_000
+NORMAL_SIDE = 512
 
 
 def _blk_file(path: Path):
@@ -145,6 +155,9 @@ class TextureIndex:
                 if w and packed and n not in self.where:
                     self.where[n] = rel
 
+    def has(self, name: str) -> bool:
+        return name in self.where or name + "$hq" in self.where
+
     def image(self, name: str, max_side: int = MAX_SIDE) -> np.ndarray | None:
         """RGBA uint8, the largest version of the texture there is, longest side at most `max_side`; None when no
         pack holds it or it cannot be decoded."""
@@ -188,6 +201,25 @@ class Mat:
     alpha: str = "OPAQUE"
     cutoff: float = 0.5
     opacity: float = 1.0
+    overlay: str | None = None  # a skin's picture over the camouflage (camo_skin_tex), first texture coordinates
+
+    def normal(self) -> str | None:
+        """The packed normal map (R smoothness, G normal y, B metalness, A normal x), if the shader has one."""
+        n = self.tex.get("t2")
+        return n if n and n.endswith("_n") and self.shader not in LAYERED_SHADERS else None
+
+    def ao(self) -> str | None:
+        a = self.tex.get("t3")
+        return a if a and a.endswith("_ao") and self.shader not in LAYERED_SHADERS else None
+
+    def look_key(self) -> tuple:
+        camo = self.tex.get("t1") if self.shader in PAINTED_SHADERS else None
+        return (self.tex.get("t0"), camo, self.overlay if camo else None, self.alpha)
+
+
+# Shaders that blend several detail layers by masks: their t2.. are layers, not the colour map's own normal map.
+LAYERED_SHADERS = {"dynamic_layered", "dynamic_perlin_layered", "dynamic_mask_layered", "dynamic_single_layer_overlay",
+                   "dynamic_deformed"}
 
 
 def _params(text: str) -> dict:
@@ -206,8 +238,9 @@ def _num(v, default: float) -> float:
         return default
 
 
-def model_mats(desc_block) -> dict[int, Mat]:
-    """Material index (rigid as is, skinned from dynmodel.SKIN_MAT on) -> Mat, from a model's desc block."""
+def model_mats(desc_block, skin=None) -> dict[int, Mat]:
+    """Material index (rigid as is, skinned from dynmodel.SKIN_MAT on) -> Mat, from a model's desc block; `skin`
+    (skins.Skin) replaces textures by name and lays its pictures over the camouflage."""
     from .dynmodel import SKIN_MAT
 
     out: dict[int, Mat] = {}
@@ -215,6 +248,8 @@ def model_mats(desc_block) -> dict[int, Mat]:
         return out
     texb = desc_block.block("tex")
     names = [str(v).split("*")[0] for _k, v in texb.params] if texb is not None else []
+    rep = skin.replace if skin is not None else {}
+    ovl = skin.overlay if skin is not None else {}
     for list_name, base in (("matR", 0), ("matS", SKIN_MAT)):
         lb = desc_block.block(list_name)
         if lb is None:
@@ -226,6 +261,8 @@ def model_mats(desc_block) -> dict[int, Mat]:
             for k, v in m.params:
                 if k.startswith("t") and k[1:].isdigit() and isinstance(v, int) and 0 <= v < len(names):
                     tex[k] = names[v]
+            overlay = ovl.get(tex.get("t0", ""))
+            tex = {k: rep.get(v, v) for k, v in tex.items()}
             diff = m.get("diff")
             colour = tuple(float(c) for c in diff[:3]) if isinstance(diff, list) else None
             two = bool(m.get("two_sided", False)) or par.get("real_two_sided") == "1"
@@ -238,6 +275,7 @@ def model_mats(desc_block) -> dict[int, Mat]:
             else:
                 if shader in PAINTED_SHADERS:
                     mt.kind = "paint"
+                    mt.overlay = overlay
                 elif shader in DECAL_SHADERS:
                     mt.kind = "decal"
                 elif shader in LIGHT_SHADERS:
@@ -260,7 +298,7 @@ try:  # numba is optional (the `fast` extra): without it the camouflage is laid 
     def _raster_uv(uv0, uv1, faces, camo, out, hit):
         """Draws every triangle in the first texture coordinates' space, each pixel the camouflage at the second ones."""
         H, W = out.shape[0], out.shape[1]
-        ch, cw = camo.shape[0], camo.shape[1]
+        ch, cw, nc = camo.shape[0], camo.shape[1], camo.shape[2]
         for t in range(faces.shape[0]):
             a, b, c = faces[t, 0], faces[t, 1], faces[t, 2]
             x0 = uv0[a, 0] * W - 0.5
@@ -292,9 +330,8 @@ try:  # numba is optional (the `fast` extra): without it the camouflage is laid 
                     v = v - np.floor(v)
                     sx = min(int(u * cw), cw - 1)
                     sy = min(int(v * ch), ch - 1)
-                    out[py, px, 0] = camo[sy, sx, 0]
-                    out[py, px, 1] = camo[sy, sx, 1]
-                    out[py, px, 2] = camo[sy, sx, 2]
+                    for k in range(nc):
+                        out[py, px, k] = camo[sy, sx, k]
                     hit[py, px] = 1
 
     HAVE_NUMBA = True
@@ -309,6 +346,10 @@ def _resize(img: np.ndarray, w: int, h: int) -> np.ndarray:
         return img
     shrink = w <= img.shape[1] and h <= img.shape[0]
     return np.asarray(Image.fromarray(img).resize((w, h), Image.BOX if shrink else Image.BILINEAR))
+
+
+def _fit(img: np.ndarray, h: int, w: int) -> np.ndarray:
+    return _resize(np.ascontiguousarray(img), w, h)
 
 
 def _dilate(img: np.ndarray, hit: np.ndarray, steps: int = 6) -> None:
@@ -326,19 +367,65 @@ def _dilate(img: np.ndarray, hit: np.ndarray, steps: int = 6) -> None:
                 miss = ~hit
 
 
-def _painted(base: np.ndarray, camo: np.ndarray) -> np.ndarray:
-    """The colour map with the camouflage (per pixel, sRGB) laid on where its alpha says painted: the paint's colour
-    with the colour map's light and dark as detail; unpainted (rubber, steel, glass) the colour map."""
-    rgb = base[:, :, :3].astype(np.float32)
-    mask = base[:, :, 3].astype(np.float32)[:, :, None] / 255.0
-    lum = rgb @ np.array([0.299, 0.587, 0.114], np.float32)
-    w = mask[:, :, 0]
-    ref = float((lum * w).sum() / max(w.sum(), 1e-6)) if w.sum() > 16 else float(lum.mean())
-    # The colour map's dirt and shading, softened: the paint keeps its own colour on average.
-    detail = 0.55 + 0.45 * np.clip(lum / max(ref, 8.0), 0.25, 1.75)[:, :, None]
-    paint = np.clip(camo.astype(np.float32) * detail, 0, 255)
-    out = rgb * (1 - mask) + paint * mask
-    return np.dstack([out, np.full(out.shape[:2], 255, np.float32)]).astype(np.uint8)
+def _to_lin(c: np.ndarray) -> np.ndarray:
+    c = c.astype(np.float32) / 255.0
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def _to_srgb(c: np.ndarray) -> np.ndarray:
+    c = np.clip(c, 0.0, 1.0)
+    return np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(c, 1 / 2.4) - 0.055) * 255.0
+
+
+def _camo_part(base: np.ndarray, overlay: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+    """(painted share, the colour map's own alpha) per pixel, 0..1: the alpha, raised to 1 where a skin's picture
+    covers it."""
+    a = base[:, :, 3].astype(np.float32) / 255.0
+    part = a
+    if overlay is not None:
+        oa = overlay[:, :, 3].astype(np.float32) / 255.0
+        part = a + (1.0 - a) * oa
+    return part, a
+
+
+def _painted(base: np.ndarray, camo: np.ndarray, overlay: np.ndarray | None = None) -> np.ndarray:
+    """The colour map with the camouflage (per pixel, RGBA sRGB) laid on as the game's tank and ship shaders do
+    (Dagor Engine, rt_surface_params.dshl, BSD-3-Clause): in linear colour,
+    albedo = lerp(colour map, camo * lerp(0.5, 1, saturate(alpha + 0.25)^4), painted share), the painted share the
+    colour map's alpha; a skin's picture (camo_skin_tex) over the camouflage where its alpha says."""
+    rgb = _to_lin(base[:, :, :3])
+    cam = _to_lin(camo[:, :, :3])
+    if overlay is not None:
+        oa = overlay[:, :, 3:4].astype(np.float32) / 255.0
+        cam = cam * (1 - oa) + _to_lin(overlay[:, :, :3]) * oa
+    part, a = _camo_part(base, overlay)
+    shade = 0.5 + 0.5 * np.clip(a + 0.25, 0.0, 1.0) ** 4
+    out = rgb * (1 - part[:, :, None]) + cam * (shade * part)[:, :, None]
+    return np.dstack([_to_srgb(out), np.full(out.shape[:2], 255, np.float32)]).astype(np.uint8)
+
+
+def _normal_rgb(n: np.ndarray) -> np.ndarray:
+    """The game's packed normal map (x in A, y in G, DirectX: green down) as a glTF normal map (RGB, green up, z
+    rebuilt)."""
+    x = n[:, :, 3].astype(np.float32) / 127.5 - 1.0
+    y = 1.0 - n[:, :, 1].astype(np.float32) / 127.5
+    z = np.sqrt(np.clip(1.0 - x * x - y * y, 0.0, 1.0))
+    return np.clip(np.dstack([x, y, z]) * 127.5 + 127.5, 0, 255).astype(np.uint8)
+
+
+def _mr(n: np.ndarray, ao: np.ndarray | None, part: np.ndarray | None = None, camo_a: np.ndarray | None = None):
+    """glTF metallic-roughness (R occlusion or 255, G roughness, B metalness) from the packed normal map's R
+    (smoothness) and B (metalness); on a painted surface the paint's smoothness (camo alpha) and no metal, as the
+    game's shader: smooth = lerp(s, s/2 + camo.a/2, part), metal = lerp(m, 0, part^4)."""
+    s = n[:, :, 0].astype(np.float32) / 255.0
+    m = n[:, :, 2].astype(np.float32) / 255.0
+    if part is not None:
+        ca = camo_a if camo_a is not None else s
+        s = s + (s * 0.5 + ca * 0.5 - s) * part
+        m = m * (1.0 - part ** 4)
+    r = ao[:, :, 1] if ao is not None else np.full(s.shape, 255, np.uint8)
+    return np.dstack([r, np.clip((1.0 - s) * 255.0 + 0.5, 0, 255).astype(np.uint8),
+                      np.clip(m * 255.0 + 0.5, 0, 255).astype(np.uint8)])
 
 
 @dataclass
@@ -351,21 +438,43 @@ class Baked:
 
 
 @dataclass
+class Variant:
+    """A skin of the unit: the materials that look different in it (material -> image index / Baked)."""
+
+    skin: object
+    image_of: dict = field(default_factory=dict)
+    baked: dict = field(default_factory=dict)
+
+
+@dataclass
 class UnitLook:
     mats: dict  # material index -> Mat
     baked: dict = field(default_factory=dict)  # material index -> Baked
     images: list = field(default_factory=list)  # distinct images (RGBA arrays)
     image_of: dict = field(default_factory=dict)  # material index -> index in images
     failed: list = field(default_factory=list)  # texture names that could not be read
+    group: list = field(default_factory=list)  # per image: 0 the default look, i + 1 variants[i]
+    normals: list = field(default_factory=list)  # glTF normal maps (RGB arrays, finest level only)
+    normal_of: dict = field(default_factory=dict)
+    mrs: list = field(default_factory=list)  # glTF metallic-roughness maps (RGB arrays)
+    mr_of: dict = field(default_factory=dict)
+    mr_ao: set = field(default_factory=set)  # mrs whose R is the game's ambient occlusion
+    factors: dict = field(default_factory=dict)  # material index -> (roughness, metalness), the map's average
+    variants: list = field(default_factory=list)  # Variant, in the order written after the default
+    default_skin: object = None
 
     def skip(self, mat: int) -> bool:
         m = self.mats.get(mat)
         return bool(m and m.skip)
 
 
-def bake_unit(model, desc_block, tex: TextureIndex, max_side: int = MAX_SIDE) -> UnitLook:
-    """Every material of `model` that its finest level uses (and the coarser ones), baked."""
-    look = UnitLook(model_mats(desc_block))
+
+def bake_unit(model, desc_block, tex: TextureIndex, max_side: int = MAX_SIDE, default_skin=None, skins=(),
+              normals: bool = True) -> UnitLook:
+    """Every material of `model` that its finest level uses (and the coarser ones), baked: the default look (the
+    unit's `default_skin` on its model), each of `skins` as a variant (only the materials it changes), and the
+    normal and metallic-roughness maps of the finest level."""
+    look = UnitLook(model_mats(desc_block, default_skin), default_skin=default_skin)
     used: dict[int, list] = {}
     for lod in model.lods:
         for e in lod:
@@ -387,80 +496,141 @@ def bake_unit(model, desc_block, tex: TextureIndex, max_side: int = MAX_SIDE) ->
         return raw[k]
 
     keyed: dict[tuple, int] = {}
-    # Materials sharing a colour map and camouflage share one image, painted through all their triangles.
-    elems_of: dict[tuple, list] = {}
-    for mi in used:
-        m = look.mats.get(mi)
-        if m is not None and not m.skip and m.kind != "glass":
-            k = (m.tex.get("t0"), m.tex.get("t1") if m.shader in PAINTED_SHADERS else None, m.alpha)
-            elems_of.setdefault(k, []).extend(used[mi])
-    for mi in sorted(used):
-        m = look.mats.get(mi)
-        if m is None or m.skip:
-            continue
-        if m.kind == "glass":
-            c = m.colour if m.colour and max(m.colour) > 0.05 else GLASS_COLOUR
-            t = texture(m.tex.get("t0"), 64)
-            if t is not None and (m.colour is None):
-                tc = t[:, :, :3].reshape(-1, 3).mean(0) / 255.0
-                c = tuple(float(0.5 * a + 0.5 * b) for a, b in zip(c, tc))
-            look.baked[mi] = Baked(None, tuple(c), m.opacity)
-            continue
-        base = texture(m.tex.get("t0"))
-        if base is None:
-            c = m.colour or (0.5, 0.5, 0.5)
-            look.baked[mi] = Baked(None, tuple(c), 1.0)
-            continue
-        camo_name = m.tex.get("t1") if m.shader in PAINTED_SHADERS else None
-        key = (m.tex.get("t0"), camo_name, m.alpha)
-        if key in keyed:
+    camo_px: dict[tuple, tuple] = {}  # look key -> (camouflage per pixel RGBA, painted share) for the MR map
+
+    def bake_set(mats: dict, group: int, only=None) -> tuple[dict, dict]:
+        image_of, baked = {}, {}
+        # Materials sharing a colour map and camouflage share one image, painted through all their triangles.
+        elems_of: dict[tuple, list] = {}
+        for mi in used:
+            m = mats.get(mi)
+            if m is not None and not m.skip and m.kind != "glass":
+                elems_of.setdefault(m.look_key(), []).extend(used[mi])
+        for mi in sorted(used):
+            if only is not None and mi not in only:
+                continue
+            m = mats.get(mi)
+            if m is None or m.skip:
+                continue
+            if m.kind == "glass":
+                c = m.colour if m.colour and max(m.colour) > 0.05 else GLASS_COLOUR
+                t = texture(m.tex.get("t0"), 64)
+                if t is not None and (m.colour is None):
+                    tc = t[:, :, :3].reshape(-1, 3).mean(0) / 255.0
+                    c = tuple(float(0.5 * a + 0.5 * b) for a, b in zip(c, tc))
+                baked[mi] = Baked(None, tuple(c), m.opacity)
+                continue
+            base = texture(m.tex.get("t0"))
+            if base is None:
+                c = m.colour or (0.5, 0.5, 0.5)
+                baked[mi] = Baked(None, tuple(c), 1.0)
+                continue
+            key = m.look_key()
+            if key not in keyed:
+                img = base
+                camo_name = key[1]
+                if camo_name:
+                    camo = texture(camo_name, 512)
+                    if camo is not None:
+                        ov = texture(m.overlay) if m.overlay else None
+                        if ov is not None:
+                            ov = _fit(ov, *base.shape[:2])
+                        per_px = _camo_layout(base, camo, elems_of.get(key, []))
+                        img = _painted(base, per_px, ov)
+                        camo_px[key] = (per_px, _camo_part(base, ov)[0])
+                if m.alpha == "OPAQUE":
+                    img = img.copy()
+                    img[:, :, 3] = 255
+                keyed[key] = len(look.images)
+                look.images.append(img)
+                look.group.append(group)
+            image_of[mi] = keyed[key]
             img = look.images[keyed[key]]
-        else:
-            img = base
-            if camo_name:
-                camo = texture(camo_name, 512)
-                if camo is not None:
-                    img = _paint_with(base, camo, elems_of.get(key, []))
-            if m.alpha == "OPAQUE":
-                img = img.copy()
-                img[:, :, 3] = 255
-            keyed[key] = len(look.images)
-            look.images.append(img)
-        look.image_of[mi] = keyed[key]
-        rgb = img[:, :, :3].reshape(-1, 3).astype(np.float32)
-        if m.alpha == "MASK":
-            keep = img[:, :, 3].reshape(-1) >= m.cutoff * 255
-            rgb = rgb[keep] if keep.any() else rgb
-        look.baked[mi] = Baked(img, tuple((rgb.mean(0) / 255.0).tolist()), 1.0)
+            rgb = img[:, :, :3].reshape(-1, 3).astype(np.float32)
+            if m.alpha == "MASK":
+                keep = img[:, :, 3].reshape(-1) >= m.cutoff * 255
+                rgb = rgb[keep] if keep.any() else rgb
+            baked[mi] = Baked(img, tuple((rgb.mean(0) / 255.0).tolist()), 1.0)
+        return image_of, baked
+
+    look.image_of, look.baked = bake_set(look.mats, 0)
+
+    # Normal and metallic-roughness maps (the default look's; a variant keeps them).
+    if normals:
+        nkeyed: dict[str, int] = {}
+        mkeyed: dict[tuple, int] = {}
+        for mi in sorted(look.image_of):
+            m = look.mats[mi]
+            nn = m.normal()
+            if not nn or not used.get(mi):
+                continue
+            n = texture(nn, NORMAL_SIDE)
+            if n is None:
+                continue
+            if nn not in nkeyed:
+                nkeyed[nn] = len(look.normals)
+                look.normals.append(_normal_rgb(n))
+            look.normal_of[mi] = nkeyed[nn]
+            key = m.look_key()
+            mk = (nn, m.ao(), key if key in camo_px else None)
+            if mk not in mkeyed:
+                h, w = n.shape[:2]
+                ao = texture(m.ao(), NORMAL_SIDE) if m.ao() else None
+                ao = _fit(ao, h, w) if ao is not None else None
+                part = ca = None
+                if key in camo_px:
+                    per_px, share = camo_px[key]
+                    part = _fit((share * 255).astype(np.uint8), h, w).astype(np.float32) / 255.0
+                    ca = _fit(per_px[:, :, 3], h, w).astype(np.float32) / 255.0
+                mkeyed[mk] = len(look.mrs)
+                look.mrs.append(_mr(n, ao, part, ca))
+                if ao is not None:
+                    look.mr_ao.add(mkeyed[mk])
+            look.mr_of[mi] = mkeyed[mk]
+        for mi, k in look.mr_of.items():
+            mr = look.mrs[k]
+            look.factors[mi] = (round(float(mr[:, :, 1].mean()) / 255.0, 3), round(float(mr[:, :, 2].mean()) / 255.0, 3))
+
+    # Variants: the materials whose look a skin changes, baked again with its textures.
+    for i, skin in enumerate(skins or ()):
+        mats = model_mats(desc_block, skin)
+        changed = {mi for mi in look.image_of
+                   if mi in mats and mats[mi].look_key() != look.mats[mi].look_key()}
+        if not changed:
+            continue
+        image_of, baked = bake_set(mats, i + 1, changed)
+        image_of = {mi: k for mi, k in image_of.items() if k != look.image_of.get(mi)}
+        if image_of:
+            look.variants.append(Variant(skin, image_of, {mi: baked[mi] for mi in image_of}))
     return look
 
 
-def _paint_with(base: np.ndarray, camo: np.ndarray, elems: list) -> np.ndarray:
-    """The camouflage laid through the second texture coordinates onto the colour map's layout (where the material's
-    triangles have them and numba is there), else its average colour."""
+def _camo_layout(base: np.ndarray, camo: np.ndarray, elems: list) -> np.ndarray:
+    """The camouflage (RGBA) per pixel of the colour map's layout, sampled through the second texture coordinates
+    where the material's triangles have them (and numba is there), else its average."""
     H, W = base.shape[:2]
-    mean = camo[:, :, :3].reshape(-1, 3).mean(0)
-    flat = float(camo[:, :, :3].reshape(-1, 3).std(0).max()) < 6.0
-    per_px = np.empty((H, W, 3), np.uint8)
+    c4 = np.ascontiguousarray(camo[:, :, :4])
+    mean = c4.reshape(-1, 4).mean(0)
+    flat = float(c4[:, :, :3].reshape(-1, 3).std(0).max()) < 6.0
+    per_px = np.empty((H, W, 4), np.uint8)
     per_px[:] = mean.astype(np.uint8)
     if HAVE_NUMBA and not flat:
         hit = np.zeros((H, W), np.uint8)
-        c3 = np.ascontiguousarray(camo[:, :, :3])
         for e in elems:
             if e.uv is None or e.uv1 is None or not len(e[2]):
                 continue
-            _raster_uv(e.uv.astype(np.float64), e.uv1.astype(np.float64), np.asarray(e[2], np.int64), c3, per_px, hit)
+            _raster_uv(e.uv.astype(np.float64), e.uv1.astype(np.float64), np.asarray(e[2], np.int64), c4, per_px, hit)
         if hit.any():
             _dilate(per_px, hit.astype(bool))
-    return _painted(base, per_px)
+    return per_px
 
 
 # --- encoding ----------------------------------------------------------------------------------------------------
 
 
-def encode_images(images: list, alpha_used: list, budget: int = BUDGET) -> list[tuple[bytes, str]]:
-    """Each image as (bytes, mime): JPEG q85 when opaque, PNG when its alpha is used; the largest halved until all
-    fit `budget` bytes."""
+def encode_images(images: list, alpha_used: list, budget: int = BUDGET, quality: int = 85) -> list[tuple[bytes, str]]:
+    """Each image as (bytes, mime): JPEG when opaque (RGB images always), PNG when its alpha is used; the largest
+    halved until all fit `budget` bytes."""
     from PIL import Image
 
     cur = list(images)
@@ -470,13 +640,13 @@ def encode_images(images: list, alpha_used: list, budget: int = BUDGET) -> list[
         if alpha:
             Image.fromarray(img, "RGBA").save(bio, "PNG", optimize=False, compress_level=6)
             return bio.getvalue(), "image/png"
-        Image.fromarray(np.ascontiguousarray(img[:, :, :3]), "RGB").save(bio, "JPEG", quality=85, optimize=True)
+        Image.fromarray(np.ascontiguousarray(img[:, :, :3]), "RGB").save(bio, "JPEG", quality=quality, optimize=True)
         return bio.getvalue(), "image/jpeg"
 
     out = [enc(im, a) for im, a in zip(cur, alpha_used)]
     for _ in range(16):
         total = sum(len(b) for b, _ in out)
-        if total <= budget:
+        if total <= budget or not out:
             break
         k = max(range(len(cur)), key=lambda i: len(out[i][0]))
         h, w = cur[k].shape[:2]
