@@ -587,11 +587,25 @@ def _write_index(p: Path, index: dict) -> None:
     tmp.replace(p)
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="heat3d-wt-models", description=__doc__.split("\n\n")[0])
+#: The commands, with what each does (their `--help`, and the docs' command reference).
+COMMANDS = {
+    "build": "build the model pack: every unit, ground first, then air, then ships",
+    "check": "say what is found (the game, the Oodle library, the output folder) and what is missing",
+    "names": "write the units' real names into a built pack's model-pack.json",
+    "hitparts": "write hit-parts.json alone: the part names replays number hits by",
+    "catalog": "write <levels>/warthunder/catalog.json: every unit with its name, class, nation, rank and battle ratings",
+    "report": "list a built pack's units with pieces standing apart or over their triangle budget",
+    "dmparts": "put a built pack's armour plates on the part they move with, without a rebuild",
+}
+
+
+def parser() -> argparse.ArgumentParser:
+    """The command line: every command and its options (also what tools/gen_docs_reference.py documents)."""
+    ap = argparse.ArgumentParser(prog="heat3d-wt-models", description=__doc__.split("\n\n")[0],
+                                 epilog="It reads the files of your own install; the pack it writes stays on your machine.")
     sub = ap.add_subparsers(dest="cmd")
-    for name in ("build", "check", "names", "hitparts", "catalog", "report", "dmparts"):
-        s = sub.add_parser(name)
+    for name, what in COMMANDS.items():
+        s = sub.add_parser(name, help=what, description=what[0].upper() + what[1:] + ".")
         s.add_argument("--game", help="the War Thunder folder (found by itself when left out)")
         s.add_argument("--out", "-o", help="the pack folder (default <HEAT3D_LEVELS>/model-packs/warthunder)")
         if name == "build":
@@ -599,12 +613,17 @@ def main(argv=None) -> int:
             s.add_argument("--rank", help="a converted-replay index (3dheat-index.jsonl.gz): the units in it, most played first")
             s.add_argument("--all", action="store_true", help="with --rank: every unit, ranked ones first")
             s.add_argument("--domains", help="ground,air,sea (default all)")
-            s.add_argument("--limit", type=int, default=0)
+            s.add_argument("--limit", type=int, default=0, help="build at most this many units (0: all)")
             s.add_argument("--force", action="store_true", help="rebuild units already in the pack")
-            s.add_argument("--verbose", "-v", action="store_true")
+            s.add_argument("--verbose", "-v", action="store_true", help="say more about each unit")
             s.add_argument("--jobs", "-j", type=int, default=1, help="units built at once (processes)")
             s.add_argument("--no-textures", action="store_true",
                            help="geometry only: no materials, colours or images (smaller, as before 0.4.0)")
+    return ap
+
+
+def main(argv=None) -> int:
+    ap = parser()
     args = ap.parse_args(argv)
     if args.cmd == "check":
         return cmd_check(args)

@@ -15,6 +15,10 @@ Part of [3DHeat](https://github.com/Holdi601/3DHeat), the realtime 3D telemetry 
 War Thunder reader [3DHeat-Ext-WarThunder](https://github.com/Holdi601/3DHeat-Ext-WarThunder), which it installs
 with itself.
 
+**Documentation:** [holdi601.github.io/3DHeat-Ext-WTModels](https://holdi601.github.io/3DHeat-Ext-WTModels/) - a
+page per command, [Before you start](https://holdi601.github.io/3DHeat-Ext-WTModels/before-you-start.html) for
+newcomers, and the [command reference](https://holdi601.github.io/3DHeat-Ext-WTModels/cli-reference.html).
+
 Not affiliated with or endorsed by Gaijin Entertainment. War Thunder is a trademark of its owner.
 
 ## One command

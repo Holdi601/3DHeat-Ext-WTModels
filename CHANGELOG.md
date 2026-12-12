@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Docs: a documentation site (https://holdi601.github.io/3DHeat-Ext-WTModels/) with a page per command and a
+  command reference generated from the code (`tools/gen_docs_reference.py`, checked by the tests); each command's
+  `--help` says what it does.
+
 ## 0.5.0
 
 - First public release, with the standalone app of the other 3DHeat extractors: a window, `--check --json`,
