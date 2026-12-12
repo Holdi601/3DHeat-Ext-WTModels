@@ -1,26 +1,69 @@
-# heat3d-wt-models (local only)
+# 3DHeat War Thunder models
 
-Builds the local War Thunder model pack for the 3DHeat viewer from your own install. Local only: not a
-repository, not published; the pack stays on this machine.
+**What is it?** A tool that reads the vehicles, aircraft and ships of your own War Thunder install and writes
+them as a model pack for the [3DHeat viewer](https://holdi601.github.io/3DHeat/): every unit as a `.glb` file in
+the game's own shape, its levels of detail, its colours, camouflage and skins, turrets and guns that turn,
+rotors that spin, and its armour by damage-model part.
+
+**Why would I use it?** So your War Thunder replays in 3DHeat show each unit as it looks in the game instead of
+a simple figure, and hits land on the part they hit.
+
+The pack is written on your computer, into your 3DHeat levels folder. Nothing is uploaded, and the tool only
+reads the game's files: it never changes them and never touches the running game.
+
+Part of [3DHeat](https://github.com/Holdi601/3DHeat), the realtime 3D telemetry and replay viewer. It needs the
+War Thunder reader [3DHeat-Ext-WarThunder](https://github.com/Holdi601/3DHeat-Ext-WarThunder), which it installs
+with itself.
+
+Not affiliated with or endorsed by Gaijin Entertainment. War Thunder is a trademark of its owner.
 
 ## One command
 
-    pip install -e exporters/ext/wt-models          # once (needs exporters/ext/warthunder-replay beside it)
-    heat3d-wt-models check                           # what is found, what is missing
-    heat3d-wt-models build                           # every unit: ground, then air, then ships
-    heat3d-wt-models catalog                         # <levels>/warthunder/catalog.json: every unit, class, nation, rank, BR
-    heat3d-wt-models report                          # units with floating pieces or over budget
-    heat3d-wt-models hitparts                        # hit-parts.json alone (build writes it too)
-    heat3d-wt-models dmparts                         # a built pack's plates put on the part they move with (0.2.3; no rebuild)
+**Standalone program (no Python needed):** download the file for your system from the
+[latest release](https://github.com/Holdi601/3DHeat-Ext-WTModels/releases/latest), check it against
+`SHA256SUMS`, unpack it and start `heat3d-wt-models`. Its window finds your install, shows what is missing and
+builds the pack. From a terminal the same is one command:
 
-It finds the game (Steam libraries, `HEAT3D_WT_GAME`, or `--game`) and an Oodle library (the game's own,
-another game's, or `HEAT3D_OODLE`), and writes to `<HEAT3D_LEVELS>/model-packs/warthunder` (or `--out`).
-Anything missing is named and the run stops. Units already built for the same game build are skipped, so a
-run after a game update redoes only what changed; `--force` redoes everything.
+```bash
+heat3d-wt-models extract content:models
+```
 
-Options: `--rank <3dheat-index.jsonl.gz> [--all]` (most-played units first, from a converted-replay index),
-`--units a,b`, `--domains ground,air,sea`, `--limit N`, `--jobs N` (models built at once), `--no-textures`.
-The first textured build indexes the install's texture packs (about 90 s) into `<pack>/.cache/`.
+**With Python 3.10 or later** (one line, in PowerShell or a terminal):
+
+```bash
+python -m pip install https://github.com/Holdi601/3DHeat-Ext-WTModels/archive/refs/tags/v0.5.0.zip
+heat3d-wt-models build
+```
+
+The first build takes a few hours for all units (about 4,000) and 10 GB of disk or more; later runs build only
+what a game update changed. The 3DHeat app's Extractors panel can install, run and update the standalone
+program for you; [`plugin.json`](plugin.json) tells it what the tool does and how to call it.
+
+## Commands
+
+The standalone program adds `--check --json` (what is found, what is missing), `status --json` (is the pack new,
+current or changed by a game update) and `extract content:models [--progress-json]` (build it); the commands below work
+in it as they are. It looks for a newer release when it starts and asks before installing it;
+`HEAT3D_NO_UPDATE=1` switches that off.
+
+```bash
+heat3d-wt-models check       # what is found, what is missing
+heat3d-wt-models build       # every unit: ground, then air, then ships
+heat3d-wt-models catalog     # <levels>/warthunder/catalog.json: every unit, class, nation, rank, BR
+heat3d-wt-models report      # units with floating pieces or over budget
+heat3d-wt-models hitparts    # hit-parts.json alone (build writes it too)
+heat3d-wt-models dmparts     # a built pack's plates put on the part they move with (no rebuild)
+```
+
+It finds the game (Steam libraries, `HEAT3D_WT_GAME`, or `--game`) and the Oodle library of your own install
+(or `HEAT3D_OODLE`), and writes to `<HEAT3D_LEVELS>/model-packs/warthunder` (or `--out`). Anything missing is
+named and the run stops. Units already built for the same game build are skipped, so a run after a game update
+redoes only what changed; `--force` redoes everything.
+
+Options of `build`: `--rank <3dheat-index.jsonl.gz> [--all]` (most-played units first, from a converted-replay
+index), `--units a,b`, `--domains ground,air,sea`, `--limit N`, `--jobs N` (models built at once),
+`--no-textures` (geometry only). The first textured build indexes the install's texture packs (about 90 s) into
+`<pack>/.cache/`.
 
 ## What it writes
 
@@ -71,6 +114,21 @@ The first textured build indexes the install's texture packs (about 90 s) into `
 - `model-pack.json`: unit id -> file, kind, domain, type, size, parts, triangles per LOD, damage-model part
   counts, armour range, turret limits.
 
-Point the viewer at it with `"modelPack": "<pack>/model-pack.json"` in `tools/local-data.json`.
+## In the viewer
 
-Reads files only; never touches the game process. Encrypted content without a published key is skipped.
+3DHeat finds the pack in its levels folder (`model-packs/warthunder/model-pack.json`); a checkout of the viewer
+can also point at it with `"modelPack": "<pack>/model-pack.json"` in `tools/local-data.json`.
+
+## Install from a checkout
+
+```bash
+git clone https://github.com/Holdi601/3DHeat-Ext-WTModels.git
+cd 3DHeat-Ext-WTModels
+pip install -e ".[test]"
+python -m pytest -q                              # synthetic tests, no game files needed
+python -m heat3d_wt_models.standalone_spec       # the window
+```
+
+## Licence
+
+[MIT](LICENSE).

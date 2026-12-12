@@ -1,0 +1,110 @@
+{
+  "format": "3dheat-plugin",
+  "version": 1,
+  "id": "warthunder-models",
+  "name": "War Thunder models",
+  "kind": "game",
+  "what": "The game's own vehicles, aircraft and ships as models for your replays",
+  "games": [
+    {
+      "id": "warthunder",
+      "name": "War Thunder"
+    }
+  ],
+  "platforms": [
+    "windows-x64",
+    "linux-x64",
+    "macos-arm64"
+  ],
+  "icon": "icon-64.png",
+  "programs": [
+    {
+      "id": "heat3d-wt-models",
+      "repo": "Holdi601/3DHeat-Ext-WTModels",
+      "verbs": {
+        "check": [
+          "--check",
+          "--json"
+        ],
+        "status": [
+          "status",
+          "--json"
+        ],
+        "extract": [
+          "extract",
+          "{maps}",
+          "--progress-json"
+        ],
+        "models": [
+          "extract",
+          "content:models",
+          "--progress-json"
+        ]
+      }
+    }
+  ],
+  "capabilities": {
+    "models": {
+      "program": "heat3d-wt-models",
+      "verb": "models"
+    }
+  },
+  "newContent": {
+    "verb": "status",
+    "everyHours": 24,
+    "whileGameClosed": true,
+    "autoExtract": []
+  },
+  "requirements": [
+    {
+      "id": "game",
+      "label": "The game installed on this computer",
+      "auto": false
+    },
+    {
+      "id": "oodle",
+      "label": "The Oodle library of your own War Thunder install",
+      "auto": true
+    }
+  ],
+  "detect": {
+    "steam": [
+      "War Thunder"
+    ],
+    "paths": [
+      "{localappdata}/WarThunder",
+      "{programfiles}/WarThunder",
+      "{programfilesx86}/WarThunder",
+      "{systemdrive}/Games/WarThunder",
+      {
+        "path": "{home}/WarThunder",
+        "os": [
+          "linux",
+          "macos"
+        ]
+      },
+      {
+        "path": "{home}/.local/share/WarThunder",
+        "os": [
+          "linux"
+        ]
+      },
+      {
+        "path": "{home}/Games/WarThunder",
+        "os": [
+          "linux"
+        ]
+      },
+      {
+        "path": "{home}/Library/Application Support/WarThunder",
+        "os": [
+          "macos"
+        ]
+      }
+    ],
+    "processes": [
+      "aces.exe",
+      "aces"
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "spec": "heat3d_wt_models.standalone_spec",
+  "app": "heat3d_ext_warthunder",
+  "collect_submodules": ["numpy", "scipy", "fast_simplification", "PIL", "zstandard"],
+  "platforms": {
+    "windows-x64": {"build": true, "tested": true, "note": "CI builds, tests and smoke-runs; the pack built on a real install"},
+    "linux-x64": {"build": true, "tested": false, "note": "CI builds and smoke-runs; Steam libraries are searched, or choose the folder"},
+    "macos-arm64": {"build": true, "tested": false, "note": "CI builds and smoke-runs; Steam libraries are searched, or choose the folder"}
+  }
+}

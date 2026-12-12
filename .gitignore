@@ -1,3 +1,18 @@
 __pycache__/
 *.egg-info/
 
+.pytest_cache/
+build/
+dist/
+dist-standalone/
+.claude/
+*.jsonl
+
+# Model packs and game files never belong here: the pack stays on the computer that built it.
+*.glb
+*.gltf
+model-pack.json
+hit-parts.json
+*.vromfs.bin
+*.grp
+*.dxp.bin
