@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Units: the airfield radars and barrage balloons of `gamedata/units/structures` (replays record them as units of
+  their own; the folder's buildings and bunkers stay level scenery); a balloon is an air unit.
 - Docs: a documentation site (https://holdi601.github.io/3DHeat-Ext-WTModels/) with a page per command and a
   command reference generated from the code (`tools/gen_docs_reference.py`, checked by the tests); each command's
   `--help` says what it does.
