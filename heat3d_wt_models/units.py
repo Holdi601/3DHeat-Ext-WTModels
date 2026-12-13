@@ -19,8 +19,12 @@ FOLDERS = {
     "gamedata/units/air_defence/": "tank",
     "gamedata/flightmodels/": "aircraft",
     "gamedata/units/ships/": "ship",
+    "gamedata/units/structures/": "structure",
 }
-DOMAIN = {"tank": "ground", "aircraft": "air", "helicopter": "air", "ship": "sea"}
+DOMAIN = {"tank": "ground", "aircraft": "air", "helicopter": "air", "ship": "sea", "structure": "ground"}
+#: The structures replays record as units of their own (airfield radars, barrage balloons): the rest of the folder
+#: (buildings, bunkers, fences) is level scenery, drawn with the level.
+STRUCTURE_UNITS = re.compile(r"radar|balloon")
 
 
 _AIR_GROUP = re.compile(r"^(c_dural|c_wood|alum_alloy|boron_carbide|[a-z]+?)(\d+(?:_\d+)?)(?:_[a-z].*)?$")
@@ -30,7 +34,7 @@ _AIR_GROUP = re.compile(r"^(c_dural|c_wood|alum_alloy|boron_carbide|[a-z]+?)(\d+
 class Unit:
     id: str
     blk_path: str
-    kind: str  # tank, aircraft, helicopter, ship
+    kind: str  # tank, aircraft, helicopter, ship, structure (an airfield radar, a barrage balloon)
     model: str
     type: str = ""
     yaw_bone: str = ""
@@ -44,6 +48,8 @@ class Unit:
 
     @property
     def domain(self) -> str:
+        if self.kind == "structure" and "balloon" in self.id:
+            return "air"  # a barrage balloon floats: drawn on the replay's airship figure, not a ground one
         return DOMAIN[self.kind]
 
 
@@ -54,7 +60,10 @@ class UnitTable:
         for name in self.v.files:
             for folder, kind in FOLDERS.items():
                 if name.startswith(folder) and name.endswith(".blk") and "/" not in name[len(folder):]:
-                    self.paths.setdefault(name[len(folder):-4].lower(), (name, kind))
+                    uid = name[len(folder):-4].lower()
+                    if kind == "structure" and not STRUCTURE_UNITS.search(uid):
+                        continue
+                    self.paths.setdefault(uid, (name, kind))
         self._cache: dict[str, Unit | None] = {}
 
     def ids(self) -> list[str]:
