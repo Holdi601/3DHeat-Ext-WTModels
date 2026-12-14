@@ -35,7 +35,7 @@ heat3d-wt-models extract content:models
 **With Python 3.10 or later** (one line, in PowerShell or a terminal):
 
 ```bash
-python -m pip install https://github.com/Holdi601/3DHeat-Ext-WTModels/archive/refs/tags/v0.5.0.zip
+python -m pip install https://github.com/Holdi601/3DHeat-Ext-WTModels/archive/refs/tags/v0.6.0.zip
 heat3d-wt-models build
 ```
 

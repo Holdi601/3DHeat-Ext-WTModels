@@ -31,7 +31,7 @@ A terminal is a window where you type commands.
 Type this and press Enter:
 
 ```bash
-python -m pip install https://github.com/Holdi601/3DHeat-Ext-WTModels/archive/refs/tags/v0.5.0.zip
+python -m pip install https://github.com/Holdi601/3DHeat-Ext-WTModels/archive/refs/tags/v0.6.0.zip
 ```
 
 You should see, at the end: `Successfully installed heat3d-wt-models-...`

@@ -68,7 +68,7 @@ installer), the game installed and 10 GB of disk or more; no Git. New to the
 command line? Read [Before you start](before-you-start.md) first.
 
 ```bash
-python -m pip install https://github.com/Holdi601/3DHeat-Ext-WTModels/archive/refs/tags/v0.5.0.zip
+python -m pip install https://github.com/Holdi601/3DHeat-Ext-WTModels/archive/refs/tags/v0.6.0.zip
 heat3d-wt-models check                         # what is found, what is missing
 heat3d-wt-models build                         # every unit: ground, then air, then ships
 heat3d-wt-models build --units <unit>,<unit>   # just these units

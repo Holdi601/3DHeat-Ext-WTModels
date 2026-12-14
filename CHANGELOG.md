@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - Units: the airfield radars and barrage balloons of `gamedata/units/structures` (replays record them as units of
   their own; the folder's buildings and bunkers stay level scenery); a balloon is an air unit.
